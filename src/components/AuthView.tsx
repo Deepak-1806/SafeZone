@@ -58,6 +58,9 @@ function GoogleMark() {
 export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProps) {
   const {
     authBusy,
+    syncError,
+    clearSyncError,
+    enterGuestMode,
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
@@ -156,6 +159,7 @@ export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProp
   const handleGoogle = async () => {
     setGoogleSubmitting(true);
     setError(null);
+    clearSyncError();
     try {
       const ok = await signInWithGoogle();
       if (ok) {
@@ -165,6 +169,15 @@ export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProp
       setGoogleSubmitting(false);
     }
   };
+
+  const handleContinueAsGuest = () => {
+    setError(null);
+    clearSyncError();
+    enterGuestMode();
+    onBack();
+  };
+
+  const displayedError = error || syncError;
 
   const passwordLongEnough = password.length >= AUTH_LIMITS.PASSWORD_MIN;
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
@@ -288,13 +301,13 @@ export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProp
               )}
 
               {/* Error banner */}
-              {error && (
+              {displayedError && (
                 <div
                   role="alert"
                   className="mt-6 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
                 >
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span className="leading-snug">{error}</span>
+                  <span className="leading-snug">{displayedError}</span>
                 </div>
               )}
 
@@ -410,6 +423,18 @@ export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProp
                     )}
                     Sign in with Google
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleContinueAsGuest}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-teal-200 bg-teal-50/70 text-sm font-semibold text-teal-900 hover:bg-teal-100/70 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    Continue as Guest
+                  </button>
+                  <p className="text-[11px] text-slate-500 text-center -mt-3">
+                    Use SOS, GPS location, and emergency contacts without an account. Guest contacts stay saved on this device.
+                  </p>
 
                   <p className="text-center text-sm text-slate-600 pt-2">
                     New to SafeZone?{' '}
@@ -560,6 +585,18 @@ export function AuthView({ mode, onChangeMode, onSuccess, onBack }: AuthViewProp
                       {submitting ? 'Creating Account...' : 'Create Account'}
                     </button>
                   </form>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleContinueAsGuest}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-teal-200 bg-teal-50/70 text-sm font-semibold text-teal-900 hover:bg-teal-100/70 disabled:opacity-60 transition-colors cursor-pointer"
+                  >
+                    Continue as Guest
+                  </button>
+                  <p className="text-[11px] text-slate-500 text-center -mt-3">
+                    Guest contacts are stored only on this device and can be transferred later if you create an account.
+                  </p>
 
                   <p className="text-center text-sm text-slate-600 pt-2">
                     Already have an account?{' '}

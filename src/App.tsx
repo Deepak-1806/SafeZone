@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
-import { X } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { AlertsView } from './components/AlertsView';
 import { AuthView, type AuthMode } from './components/AuthView';
 import { ContactsView } from './components/ContactsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FakeCallOverlay } from './components/FakeCallOverlay';
+import { GuestMigrationDialog } from './components/GuestMigrationDialog';
 import { MapExplorerView } from './components/MapExplorerView';
 import { OverviewView } from './components/OverviewView';
 import { SharedLocationView } from './components/SharedLocationView';
 import { TopBar } from './components/TopBar';
 import { SafeZoneProvider, useSafeZone } from './context/SafeZoneContext';
+import { getMapsErrorCopy, type MapsErrorKind } from './lib/mapsErrors';
 import type { NavTab } from './lib/types';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
@@ -95,9 +97,33 @@ function SafeZoneShell() {
     return (
       <>
         {mapsQuotaExceeded && <MapsQuotaBanner />}
-        {mapsError === 'auth' && !mapsQuotaExceeded && <MapsAuthBanner />}
+        {mapsError !== 'none' && !mapsQuotaExceeded && <MapsIssueBanner kind={mapsError} />}
         <SharedLocationView shareId={shareParam} onExit={exitShareView} />
       </>
+    );
+  }
+
+  // Wait for Firebase Auth session restoration before showing signed-out or auth views
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex flex-col items-center justify-center px-6">
+        <div className="flex flex-col items-center gap-4 text-center">
+          <span className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            SafeZone
+          </span>
+          <Loader2
+            className="w-6 h-6 text-teal-700 animate-spin"
+            aria-hidden="true"
+          />
+          <p
+            role="status"
+            aria-live="polite"
+            className="text-sm font-medium text-slate-600"
+          >
+            Restoring your session...
+          </p>
+        </div>
+      </div>
     );
   }
 
@@ -105,22 +131,7 @@ function SafeZoneShell() {
     return (
       <>
         {mapsQuotaExceeded && <MapsQuotaBanner />}
-        {mapsError === 'auth' && !mapsQuotaExceeded && <MapsAuthBanner />}
-        {syncError && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
-            <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-xs md:text-sm text-amber-900">
-              <span>{syncError}</span>
-              <button
-                type="button"
-                onClick={clearSyncError}
-                aria-label="Dismiss message"
-                className="p-1 text-amber-800 hover:text-amber-950 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
+        {mapsError !== 'none' && !mapsQuotaExceeded && <MapsIssueBanner kind={mapsError} />}
         <AuthView
           mode={authMode}
           onChangeMode={openAuth}
@@ -145,7 +156,7 @@ function SafeZoneShell() {
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex flex-col">
       {mapsQuotaExceeded && <MapsQuotaBanner />}
-      {mapsError === 'auth' && !mapsQuotaExceeded && <MapsAuthBanner />}
+      {mapsError !== 'none' && !mapsQuotaExceeded && <MapsIssueBanner kind={mapsError} />}
 
       <TopBar
         activeTab={activeTab}
@@ -240,6 +251,7 @@ function SafeZoneShell() {
       )}
 
       <FakeCallOverlay />
+      <GuestMigrationDialog />
     </div>
   );
 }
@@ -257,30 +269,37 @@ function MapsQuotaBanner() {
         >
           maps developer site
         </a>{' '}
-        for instructions to update your account.
+        for instructions to update your account. Browser GPS, SOS (112), and +91 contacts keep working.
       </span>
     </div>
   );
 }
 
-function MapsAuthBanner() {
+function MapsIssueBanner({ kind }: { kind: MapsErrorKind }) {
+  const copy = getMapsErrorCopy(kind, Boolean(MAPS_API_KEY));
   return (
     <div className="bg-slate-900 text-slate-100 border-b border-slate-700 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-      <span>
-        Google Maps API key or billing error — map tiles may not load. Your device GPS coordinates, SOS button, and +91 contacts are separate and continue working normally.
-      </span>
+      <span>{copy.bannerText}</span>
     </div>
   );
 }
 
 export default function App() {
+  const appTree = (
+    <SafeZoneProvider>
+      <SafeZoneShell />
+    </SafeZoneProvider>
+  );
+
   return (
     <ErrorBoundary>
-      <APIProvider apiKey={MAPS_API_KEY} language="en">
-        <SafeZoneProvider>
-          <SafeZoneShell />
-        </SafeZoneProvider>
-      </APIProvider>
+      {MAPS_API_KEY ? (
+        <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
+          {appTree}
+        </APIProvider>
+      ) : (
+        appTree
+      )}
     </ErrorBoundary>
   );
 }

@@ -16,7 +16,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
 ];
 
 export function TopBar({ activeTab, onSelectTab, onOpenAuth }: TopBarProps) {
-  const { user, accountDisplayName, accountEmail, signOutUser } = useSafeZone();
+  const { user, isGuestMode, accountDisplayName, accountEmail, signOutUser } = useSafeZone();
 
   const handleSelect = (tab: NavTab) => {
     onSelectTab(tab);
@@ -88,13 +88,21 @@ export function TopBar({ activeTab, onSelectTab, onOpenAuth }: TopBarProps) {
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="px-4 py-2 text-xs md:text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
-              >
-                Sign In
-              </button>
+              <>
+                {isGuestMode && (
+                  <span className="text-[11px] sm:text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
+                    <span className="sm:hidden">Guest</span>
+                    <span className="hidden sm:inline">Guest Mode</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="px-4 py-2 text-xs md:text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
+                >
+                  Sign In
+                </button>
+              </>
             )}
           </div>
         </div>

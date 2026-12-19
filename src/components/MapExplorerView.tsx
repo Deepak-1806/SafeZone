@@ -10,6 +10,7 @@ import {
   Navigation,
   Phone,
   Radio,
+  RefreshCw,
   Shield,
 } from 'lucide-react';
 import { useSafeZone } from '../context/SafeZoneContext';
@@ -18,6 +19,16 @@ import {
   getLocationPermissionSteps,
   getPermissionStateLabel,
 } from '../lib/geolocation';
+import {
+  buildNearbyCacheKey,
+  canManualRefreshNearby,
+  markManualRefreshNearby,
+} from '../lib/mapsCache';
+import {
+  buildExternalMapsNearbyUrl,
+  getCategorySearchLabel,
+  getMapsErrorCopy,
+} from '../lib/mapsErrors';
 import type { NearbyPlace, PlaceCategory } from '../lib/types';
 import {
   buildSafePhoneHref,
@@ -55,6 +66,7 @@ export function MapExplorerView() {
     setNearestStations,
     showToast,
     mapsError,
+    retryMaps,
   } = useSafeZone();
 
   const [category, setCategory] = useState<PlaceCategory>('police');
@@ -70,6 +82,15 @@ export function MapExplorerView() {
   } | null>(null);
   const [manualLabel, setManualLabel] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [searchStatus, setSearchStatus] = useState<{
+    loading: boolean;
+    error: string | null;
+    fromCache: boolean;
+  }>({ loading: false, error: null, fromCache: false });
+
+  const hasMapsKey = Boolean((import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '');
+  const mapsUnavailable = !hasMapsKey || mapsError !== 'none';
 
   const mapCenter = position
     ? { lat: position.lat, lng: position.lng }
@@ -110,6 +131,22 @@ export function MapExplorerView() {
     } catch {
       showToast('Copy unavailable in this browser');
     }
+  };
+
+  const handleManualRefreshPlaces = () => {
+    if (!position) return;
+    if (mapsUnavailable) {
+      retryMaps();
+      return;
+    }
+    const key = buildNearbyCacheKey(position.lat, position.lng, category, radiusMeters);
+    const gate = canManualRefreshNearby(key);
+    if (!gate.allowed) {
+      showToast(`Using recent results — try refreshing again in ${gate.remainingSeconds}s`);
+      return;
+    }
+    markManualRefreshNearby(key);
+    setRefreshNonce((prev) => prev + 1);
   };
 
   return (
@@ -278,16 +315,19 @@ export function MapExplorerView() {
             geoError={geoError}
             accuracyMeters={position?.accuracyMeters ?? null}
             mapsError={mapsError}
+            onRetryMaps={retryMaps}
             onRequestLocation={() => {
               setManualLabel(null);
               void requestCurrentPosition();
             }}
             category={category}
             radiusMeters={radiusMeters}
+            refreshNonce={refreshNonce}
             heightClassName="h-[440px] lg:h-[600px]"
             selectedPlaceId={selectedPlace?.id ?? null}
             onSelectPlace={setSelectedPlace}
             onPlacesLoaded={handlePlacesLoaded}
+            onSearchStatusChange={setSearchStatus}
             onRouteSummaryChange={setRouteSummary}
             travelMode={travelMode}
             showRouteToSelected={Boolean(selectedPlace)}
@@ -378,34 +418,105 @@ export function MapExplorerView() {
             </div>
           </div>
 
+          {position && !mapsUnavailable && (
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                {searchStatus.loading
+                  ? 'Searching nearby...'
+                  : searchStatus.fromCache
+                    ? 'Cached for this session (saves quota)'
+                    : 'Live Places API results'}
+              </span>
+              <button
+                type="button"
+                onClick={handleManualRefreshPlaces}
+                disabled={searchStatus.loading}
+                className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:text-teal-900 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3 h-3 ${searchStatus.loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          )}
+
           <div className="overflow-y-auto divide-y divide-slate-100 flex-1">
             {places.length === 0 ? (
               <div className="p-8 text-center">
-                <Shield className="w-7 h-7 text-slate-300 mx-auto mb-2.5" />
-                <p className="text-sm font-medium text-slate-700">
-                  {position
-                    ? 'No stations loaded in this radius'
-                    : 'Enable location to see nearby services.'}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  {position
-                    ? 'Try increasing the search radius or searching a different area.'
-                    : 'Allow GPS access to find nearby police stations, hospitals, and fire stations.'}
-                </p>
-                {!position && (
-                  <button
-                    type="button"
-                    onClick={() => void requestCurrentPosition()}
-                    disabled={geoStatus === 'requesting'}
-                    className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    {geoStatus === 'requesting' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {searchStatus.loading && position && !mapsUnavailable ? (
+                  <>
+                    <Loader2 className="w-7 h-7 text-teal-700 animate-spin mx-auto mb-2.5" />
+                    <p className="text-sm font-medium text-slate-700">
+                      Finding nearby {getCategorySearchLabel(category)}s...
+                    </p>
+                  </>
+                ) : position && mapsUnavailable ? (
+                  (() => {
+                    const copy = getMapsErrorCopy(mapsError, hasMapsKey);
+                    const nearbyUrl = buildExternalMapsNearbyUrl(
+                      position.lat,
+                      position.lng,
+                      category
+                    );
+                    return (
+                      <div className="space-y-3">
+                        <Shield className="w-7 h-7 text-amber-500 mx-auto" />
+                        <p className="text-sm font-semibold text-slate-900">{copy.title}</p>
+                        <p className="text-xs text-slate-600 leading-relaxed">{copy.message}</p>
+                        <a
+                          href={nearbyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors"
+                        >
+                          Open Nearby in Google Maps
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <>
+                    <Shield className="w-7 h-7 text-slate-300 mx-auto mb-2.5" />
+                    <p className="text-sm font-medium text-slate-700">
+                      {position
+                        ? searchStatus.error || 'No stations loaded in this radius'
+                        : 'Enable location to see nearby services.'}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {position
+                        ? 'Try increasing the search radius or opening Google Maps directly.'
+                        : 'Allow GPS access to find nearby police stations, hospitals, and fire stations.'}
+                    </p>
+                    {position ? (
+                      <a
+                        href={buildExternalMapsNearbyUrl(position.lat, position.lng, category)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-50 transition-colors"
+                      >
+                        Search in Google Maps
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
                     ) : (
-                      <LocateFixed className="w-3.5 h-3.5" />
+                      <button
+                        type="button"
+                        onClick={() => void requestCurrentPosition()}
+                        disabled={geoStatus === 'requesting'}
+                        className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        {geoStatus === 'requesting' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <LocateFixed className="w-3.5 h-3.5" />
+                        )}
+                        {geoStatus === 'requesting'
+                          ? 'Locating...'
+                          : geoStatus === 'denied'
+                            ? 'Retry Location'
+                            : 'Enable Location'}
+                      </button>
                     )}
-                    {geoStatus === 'requesting' ? 'Locating...' : geoStatus === 'denied' ? 'Retry Location' : 'Enable Location'}
-                  </button>
+                  </>
                 )}
               </div>
             ) : (

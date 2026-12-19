@@ -1,0 +1,19 @@
+{
+  "name": "SafeZone — Personal Safety & Emergency Alert",
+  "short_name": "SafeZone",
+  "description": "Personal safety and emergency alert web app with SOS 112 calling, live location sharing, emergency contacts, and nearby police stations.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0F172A",
+  "background_color": "#F7F8FA",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

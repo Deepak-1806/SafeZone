@@ -73,6 +73,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     scheduleFakeCall,
     showToast,
     mapsError,
+    retryMaps,
   } = useSafeZone();
 
   const [copiedKey, setCopiedKey] = useState<'location' | 'share' | null>(null);
@@ -466,6 +467,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
               geoError={geoError}
               accuracyMeters={position?.accuracyMeters ?? null}
               mapsError={mapsError}
+              onRetryMaps={retryMaps}
               onRequestLocation={() => void requestCurrentPosition()}
               category="police"
               radiusMeters={5000}
@@ -487,10 +489,18 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
         >
           <p className="text-xs font-medium text-slate-500">Nearest station</p>
           <p className="font-display text-base font-bold text-slate-900 mt-1.5 truncate">
-            {primaryStation ? primaryStation.displayName : 'Enable location to search'}
+            {primaryStation
+              ? primaryStation.displayName
+              : mapsError !== 'none'
+                ? 'Map lookup paused'
+                : 'Enable location to search'}
           </p>
           <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-            {primaryStation ? `${formatDistance(primaryStation.distanceMeters)} away` : 'Live Places lookup'}
+            {primaryStation
+              ? `${formatDistance(primaryStation.distanceMeters)} away`
+              : mapsError !== 'none'
+                ? 'Tap to open Maps fallback'
+                : 'Live Places lookup'}
           </p>
         </button>
 

@@ -1,26 +1,21 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { classifyMapsErrorMessage, dispatchMapsError } from './lib/mapsErrors.ts';
 import './index.css';
 
-// Register global Google Maps auth/quota listeners before React mounts
-// so API key/auth issues stay cleanly separated from quota and GPS permission errors.
+// Register global Google Maps auth/billing/quota listeners before React mounts
+// so Maps errors stay cleanly classified and separated from device GPS permission errors.
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-auth-error'));
+  dispatchMapsError('api_key');
 };
 
 const originalConsoleError = console.error;
 console.error = (...args: unknown[]) => {
   originalConsoleError.apply(console, args);
-  const message = args.map((item) => String(item)).join(' ');
-  if (message.includes('OverQuotaMapError') || message.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  } else if (
-    message.includes('InvalidKeyMapError') ||
-    message.includes('RefererNotAllowedMapError') ||
-    message.includes('ApiNotActivatedMapError') ||
-    message.includes('BillingNotEnabledMapError')
-  ) {
-    window.dispatchEvent(new CustomEvent('gmp-auth-error'));
+  const message = args.map((item) => (item instanceof Error ? `${item.name}: ${item.message}` : String(item))).join(' ');
+  const kind = classifyMapsErrorMessage(message);
+  if (kind !== 'none') {
+    dispatchMapsError(kind);
   }
 };
 

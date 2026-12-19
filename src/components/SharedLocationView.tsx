@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { doc, onSnapshot, Timestamp } from 'firebase/firestore';
 import { AdvancedMarker, Map as GoogleMap, useMap } from '@vis.gl/react-google-maps';
 import { ArrowLeft, ExternalLink, MapPin, ShieldAlert } from 'lucide-react';
+import { useSafeZone } from '../context/SafeZoneContext';
 import { db } from '../lib/firebase';
+import { getMapsErrorCopy } from '../lib/mapsErrors';
 import type { LiveShareRecord } from '../lib/types';
 import {
   buildGoogleMapsLink,
@@ -36,6 +38,7 @@ function LivePanController({ lat, lng }: { lat: number; lng: number }) {
 }
 
 export function SharedLocationView({ shareId, onExit }: SharedLocationViewProps) {
+  const { mapsError } = useSafeZone();
   const [record, setRecord] = useState<LiveShareRecord | null>(null);
   const [status, setStatus] = useState<'loading' | 'active' | 'inactive'>('loading');
   const hasMapsKey = Boolean((import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '');
@@ -173,7 +176,7 @@ export function SharedLocationView({ shareId, onExit }: SharedLocationViewProps)
               </div>
 
               <div className="h-[420px] w-full">
-                {hasMapsKey ? (
+                {hasMapsKey && mapsError === 'none' ? (
                   <GoogleMap
                     defaultCenter={{ lat: record.lat, lng: record.lng }}
                     defaultZoom={15}
@@ -200,9 +203,12 @@ export function SharedLocationView({ shareId, onExit }: SharedLocationViewProps)
                     </AdvancedMarker>
                   </GoogleMap>
                 ) : (
-                  <div className="h-full w-full bg-slate-100 flex items-center justify-center p-6 text-center">
-                    <p className="text-sm text-slate-600">
-                      Interactive map unavailable without a Maps API key. Use Open Directions above to view the shared coordinates in Google Maps.
+                  <div className="h-full w-full bg-slate-100 flex flex-col items-center justify-center gap-3 p-6 text-center">
+                    <p className="font-display text-sm font-bold text-slate-900">
+                      {getMapsErrorCopy(mapsError, hasMapsKey).title}
+                    </p>
+                    <p className="text-xs text-slate-600 max-w-md leading-relaxed">
+                      {getMapsErrorCopy(mapsError, hasMapsKey).message} Use Open Directions above to view the shared coordinates in Google Maps.
                     </p>
                   </div>
                 )}

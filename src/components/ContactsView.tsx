@@ -43,14 +43,16 @@ interface ContactsViewProps {
 export function ContactsView({ onOpenAuth }: ContactsViewProps) {
   const {
     user,
+    isGuestMode,
     contacts,
     addContact,
     updateContact,
+    setPrimaryContact,
     deleteContact,
     sendCheckIn,
     buildShareMessage,
     localContactsPendingSync,
-    syncLocalContactsToCloud,
+    openMigrationPrompt,
   } = useSafeZone();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -171,7 +173,9 @@ export function ContactsView({ onOpenAuth }: ContactsViewProps) {
       {!user && (
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-sm text-slate-700">
-            Contacts are currently saved on this device. Sign in to back them up and sync across devices.
+            {isGuestMode
+              ? 'Guest Mode: contacts are saved on this device and survive page refreshes. Sign in to sync across devices.'
+              : 'Contacts are saved on this device and survive page refreshes. Sign in to back them up and sync across devices.'}
           </p>
           <button
             type="button"
@@ -186,15 +190,15 @@ export function ContactsView({ onOpenAuth }: ContactsViewProps) {
       {user && localContactsPendingSync > 0 && (
         <div className="bg-teal-50 border border-teal-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-sm text-teal-900">
-            Found {localContactsPendingSync} contact{localContactsPendingSync === 1 ? '' : 's'} saved locally on this device. Import them into your account?
+            Found {localContactsPendingSync} guest contact{localContactsPendingSync === 1 ? '' : 's'} saved locally on this device. Review before transferring to your account.
           </p>
           <button
             type="button"
-            onClick={() => void syncLocalContactsToCloud()}
+            onClick={openMigrationPrompt}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px] cursor-pointer"
           >
             <CloudUpload className="w-4 h-4" />
-            Sync Now
+            Review &amp; Transfer
           </button>
         </div>
       )}
@@ -420,6 +424,17 @@ export function ContactsView({ onOpenAuth }: ContactsViewProps) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!contact.isPrimary && (
+                    <button
+                      type="button"
+                      onClick={() => void setPrimaryContact(contact.id)}
+                      aria-label={`Set ${contact.name} as primary contact`}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-medium hover:border-teal-300 hover:text-teal-800 hover:bg-teal-50/60 transition-colors min-h-[40px] cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      Make Primary
+                    </button>
+                  )}
                   <a
                     href={buildSafePhoneHref(contact.phone)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 transition-colors min-h-[40px]"

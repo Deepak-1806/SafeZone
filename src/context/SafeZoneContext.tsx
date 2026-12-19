@@ -26,16 +26,21 @@ import {
 } from 'firebase/firestore';
 import { safetyAudio } from '../lib/audio';
 import { DEFAULT_SOS_MESSAGE, HELPLINES_BY_REGION, INDIA_EMERGENCY_NUMBER } from '../lib/constants';
-import { auth, db, googleProvider, handleFirestoreError, isQuotaError, OperationType } from '../lib/firebase';
+import { auth, authPersistenceReady, db, googleProvider, handleFirestoreError, isQuotaError, OperationType } from '../lib/firebase';
 import {
+  loadGuestMode,
   loadLocalAlerts,
   loadLocalContacts,
   loadLocalRegion,
   loadLocalSosMessage,
+  planGuestContactMigration,
+  saveGuestMode,
   saveLocalAlerts,
   saveLocalContacts,
   saveLocalRegion,
   saveLocalSosMessage,
+  sortContacts,
+  type MigrationPlan,
 } from '../lib/storage';
 import type {
   EmergencyContact,
@@ -66,6 +71,14 @@ import {
   type NotificationChannel,
   type SosNotificationPayload,
 } from '../lib/notifications';
+import {
+  clearDailyQuotaLatch,
+  isDailyQuotaLatched,
+  latchDailyQuota,
+  pickHigherPriorityMapsError,
+  type MapsErrorKind,
+} from '../lib/mapsErrors';
+import { clearNearbyErrors } from '../lib/mapsCache';
 
 function tsToMs(value: unknown): number {
   if (value instanceof Timestamp) return value.toMillis();
@@ -86,6 +99,8 @@ interface SafeZoneContextValue {
   user: User | null;
   authReady: boolean;
   authBusy: boolean;
+  isGuestMode: boolean;
+  enterGuestMode: () => void;
   profile: UserProfile | null;
   signInWithGoogle: () => Promise<boolean>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -105,6 +120,7 @@ interface SafeZoneContextValue {
   clearSyncError: () => void;
   addContact: (input: ContactInput) => Promise<void>;
   updateContact: (id: string, input: ContactInput) => Promise<void>;
+  setPrimaryContact: (id: string) => Promise<void>;
   deleteContact: (id: string) => Promise<void>;
   triggerSos: (note?: string) => Promise<SosAlertRecord>;
   sendCheckIn: (note: string) => Promise<SosAlertRecord>;
@@ -155,15 +171,21 @@ interface SafeZoneContextValue {
   // Immediate display identity for header (name + email)
   accountDisplayName: string | null;
   accountEmail: string | null;
-  // Local-to-cloud migration helper
+  // Local-to-cloud migration helper (confirmation required, zero data loss on failure)
   localContactsPendingSync: number;
+  guestMigrationPlan: MigrationPlan;
+  showMigrationPrompt: boolean;
+  migrationBusy: boolean;
+  openMigrationPrompt: () => void;
+  dismissMigrationPrompt: () => void;
   syncLocalContactsToCloud: () => Promise<void>;
   // Notification toast
   toastMessage: string | null;
   showToast: (msg: string) => void;
   // Maps error notices separated from GPS status
   mapsQuotaExceeded: boolean;
-  mapsError: 'none' | 'quota' | 'auth';
+  mapsError: MapsErrorKind;
+  retryMaps: () => void;
 }
 
 const SafeZoneContext = createContext<SafeZoneContextValue | null>(null);
@@ -172,6 +194,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => loadGuestMode());
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileReady, setProfileReady] = useState(false);
   const creatingProfileUidRef = useRef<string | null>(null);
@@ -180,10 +203,14 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
   const [defaultSosMessage, setDefaultSosMessageState] = useState<string>(() => loadLocalSosMessage());
 
   const [contacts, setContacts] = useState<EmergencyContact[]>(() => loadLocalContacts());
+  const [contactsLoadedFromCloud, setContactsLoadedFromCloud] = useState(false);
   const [alerts, setAlerts] = useState<SosAlertRecord[]>(() => loadLocalAlerts());
   const [dataLoading, setDataLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [localContactsPendingSync, setLocalContactsPendingSync] = useState(0);
+  const [localGuestContacts, setLocalGuestContacts] = useState<EmergencyContact[]>(() => loadLocalContacts());
+  const [showMigrationPrompt, setShowMigrationPrompt] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const promptedMigrationUidRef = useRef<string | null>(null);
 
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [isSharingLive, setIsSharingLive] = useState(false);
@@ -207,8 +234,16 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
-  const [mapsError, setMapsError] = useState<'none' | 'quota' | 'auth'>('none');
+  const [mapsError, setMapsError] = useState<MapsErrorKind>(() =>
+    isDailyQuotaLatched() ? 'quota' : 'none'
+  );
+  const mapsQuotaExceeded = mapsError === 'quota';
+
+  const retryMaps = useCallback(() => {
+    clearDailyQuotaLatch();
+    clearNearbyErrors();
+    setMapsError('none');
+  }, []);
 
   const {
     position,
@@ -235,40 +270,94 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
     }, 3400);
   }, []);
 
-  // Listen for separated Google Maps quota vs API auth/key failure events
+  // Listen for separated Google Maps quota, billing, API-disabled, API-key, and load error events
   useEffect(() => {
     const onQuotaExceeded = () => {
-      setMapsQuotaExceeded(true);
-      setMapsError('quota');
+      latchDailyQuota();
+      setMapsError((prev) => pickHigherPriorityMapsError(prev, 'quota'));
     };
     const onAuthError = () => {
-      setMapsError((prev) => (prev === 'quota' ? prev : 'auth'));
+      setMapsError((prev) => pickHigherPriorityMapsError(prev, 'api_key'));
+    };
+    const onMapsError = (event: Event) => {
+      const custom = event as CustomEvent<{ kind?: MapsErrorKind }>;
+      const kind = custom.detail?.kind;
+      if (kind && kind !== 'none') {
+        if (kind === 'quota') latchDailyQuota();
+        setMapsError((prev) => pickHigherPriorityMapsError(prev, kind));
+      }
     };
     window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
     window.addEventListener('gmp-auth-error', onAuthError);
+    window.addEventListener('gmp-error', onMapsError);
     return () => {
       window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
       window.removeEventListener('gmp-auth-error', onAuthError);
+      window.removeEventListener('gmp-error', onMapsError);
     };
   }, []);
 
-  // Subscribe to Firebase Auth
+  // Wait for browserLocalPersistence setup before subscribing to Firebase Auth
+  // so refreshes and mobile browser restarts reliably restore the user's session.
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-      if (!firebaseUser) {
-        setProfile(null);
-        setProfileReady(false);
-        setContacts(loadLocalContacts());
-        setAlerts(loadLocalAlerts());
-        setActiveShareId(null);
-        setIsSharingLive(false);
-        setLocalContactsPendingSync(0);
-      }
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    void authPersistenceReady.finally(() => {
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(
+        auth,
+        (firebaseUser) => {
+          if (!active) return;
+          setUser(firebaseUser);
+          setAuthReady(true);
+          if (firebaseUser) {
+            setIsGuestMode(false);
+            saveGuestMode(false);
+            setContactsLoadedFromCloud(false);
+          } else {
+            const storedContacts = loadLocalContacts();
+            const storedAlerts = loadLocalAlerts();
+            setProfile(null);
+            setProfileReady(false);
+            setContactsLoadedFromCloud(false);
+            setContacts(storedContacts);
+            setLocalGuestContacts(storedContacts);
+            setAlerts(storedAlerts);
+            setActiveShareId(null);
+            setIsSharingLive(false);
+            setShowMigrationPrompt(false);
+            promptedMigrationUidRef.current = null;
+          }
+        },
+        (err) => {
+          if (!active) return;
+          console.error('Firebase Auth state error:', err);
+          setUser(null);
+          setAuthReady(true);
+          setProfile(null);
+          setProfileReady(false);
+          setContactsLoadedFromCloud(false);
+          setSyncError('Your session expired or could not be restored. Please sign in again.');
+        }
+      );
     });
-    return unsubscribe;
+
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
+
+  const enterGuestMode = useCallback(() => {
+    setIsGuestMode(true);
+    saveGuestMode(true);
+    const localList = loadLocalContacts();
+    setContacts(localList);
+    setLocalGuestContacts(localList);
+    setAlerts(loadLocalAlerts());
+    showToast('Continuing as Guest — contacts are saved on this device');
+  }, [showToast]);
 
   const ensureProfileDoc = useCallback(async (firebaseUser: User, explicitDisplayName?: string): Promise<boolean> => {
     const uid = firebaseUser.uid;
@@ -325,14 +414,14 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Ensure /users/{uid} profile exists on verified sign-in
+  // Ensure /users/{uid} profile exists on sign-in and detect unmigrated local guest contacts
   useEffect(() => {
     if (!authReady || !user) return;
     let cancelled = false;
 
     void ensureProfileDoc(user).then((ok) => {
       if (!cancelled && ok) {
-        setLocalContactsPendingSync(loadLocalContacts().length);
+        setLocalGuestContacts(loadLocalContacts());
       }
     });
 
@@ -373,6 +462,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
         });
         list.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.name.localeCompare(b.name));
         setContacts(list);
+        setContactsLoadedFromCloud(true);
         setDataLoading(false);
       },
       (error) => {
@@ -432,16 +522,31 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user]);
 
-  // Persist local contacts/alerts when signed out
-  useEffect(() => {
-    if (!authReady || user) return;
-    saveLocalContacts(contacts);
-  }, [authReady, user, contacts]);
-
+  // Persist guest alerts safely when signed out (contacts are saved explicitly per action
+  // so auth restoration races can never accidentally overwrite guest contacts).
   useEffect(() => {
     if (!authReady || user) return;
     saveLocalAlerts(alerts);
   }, [authReady, user, alerts]);
+
+  // Compute duplicate-safe migration plan only AFTER real account contacts load from Firestore
+  const guestMigrationPlan = useMemo<MigrationPlan>(() => {
+    if (!user || !contactsLoadedFromCloud || localGuestContacts.length === 0) {
+      return { toImport: [], duplicates: [] };
+    }
+    return planGuestContactMigration(localGuestContacts, contacts);
+  }, [contacts, contactsLoadedFromCloud, localGuestContacts, user]);
+
+  const localContactsPendingSync = user ? localGuestContacts.length : 0;
+
+  // Ask once per sign-in session whether to transfer locally saved guest contacts
+  useEffect(() => {
+    if (!authReady || !user || !profileReady || !contactsLoadedFromCloud) return;
+    if (localGuestContacts.length === 0) return;
+    if (promptedMigrationUidRef.current === user.uid) return;
+    promptedMigrationUidRef.current = user.uid;
+    setShowMigrationPrompt(true);
+  }, [authReady, contactsLoadedFromCloud, localGuestContacts.length, profileReady, user]);
 
   const activeAlert = useMemo(
     () => alerts.find((a) => a.status === 'active') ?? null,
@@ -496,8 +601,11 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
     setAuthBusy(true);
     setSyncError(null);
     try {
+      await authPersistenceReady;
       const cred = await signInWithPopup(auth, googleProvider);
       await ensureProfileDoc(cred.user);
+      setIsGuestMode(false);
+      saveGuestMode(false);
       showToast('Signed in to SafeZone');
       return true;
     } catch (error) {
@@ -517,6 +625,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       setAuthBusy(true);
       setSyncError(null);
       try {
+        await authPersistenceReady;
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         if (cred.user.displayName) {
           setProfile((prev) =>
@@ -530,6 +639,8 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
           );
         }
         await ensureProfileDoc(cred.user);
+        setIsGuestMode(false);
+        saveGuestMode(false);
         showToast('Signed in to SafeZone');
       } catch (error) {
         throw new Error(mapFirebaseAuthError(error, 'Sign-in failed. Please try again.'));
@@ -547,6 +658,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       setAuthBusy(true);
       setSyncError(null);
       try {
+        await authPersistenceReady;
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         const uid = cred.user.uid;
         creatingProfileUidRef.current = uid;
@@ -577,7 +689,9 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
             defaultSosMessage: payload.defaultSosMessage,
           });
           setProfileReady(true);
-          setLocalContactsPendingSync(loadLocalContacts().length);
+          setIsGuestMode(false);
+          saveGuestMode(false);
+          setLocalGuestContacts(loadLocalContacts());
         } finally {
           creatingProfileUidRef.current = null;
         }
@@ -639,6 +753,11 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
     stopTracking();
     safetyAudio.stop();
     setSirenActive(false);
+    setSyncError(null);
+    setShowMigrationPrompt(false);
+    setIsGuestMode(false);
+    saveGuestMode(false);
+    promptedMigrationUidRef.current = null;
     await signOut(auth);
     showToast('Signed out');
   }, [activeShareId, isSharingLive, showToast, stopTracking, user]);
@@ -731,7 +850,13 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
           handleFirestoreError(error, OperationType.CREATE, path);
         }
       } else {
-        setContacts((prev) => [cleaned, ...prev]);
+        setContacts((prev) => {
+          const updated = prev.map((c) => (cleaned.isPrimary && c.isPrimary ? { ...c, isPrimary: false } : c));
+          const next = sortContacts([cleaned, ...updated]);
+          saveLocalContacts(next);
+          setLocalGuestContacts(next);
+          return next;
+        });
         showToast(`${cleaned.name} saved on this device`);
       }
     },
@@ -764,17 +889,64 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
           handleFirestoreError(error, OperationType.UPDATE, path);
         }
       } else {
-        setContacts((prev) =>
-          prev.map((c) =>
-            c.id === id
-              ? { ...c, name, relationship, phone, email, isPrimary, notes, updatedAtMs: Date.now() }
-              : c
-          )
-        );
+        setContacts((prev) => {
+          const next = sortContacts(
+            prev.map((c) => {
+              if (c.id === id) {
+                return { ...c, name, relationship, phone, email, isPrimary, notes, updatedAtMs: Date.now() };
+              }
+              if (isPrimary && c.isPrimary) {
+                return { ...c, isPrimary: false };
+              }
+              return c;
+            })
+          );
+          saveLocalContacts(next);
+          setLocalGuestContacts(next);
+          return next;
+        });
         showToast('Contact updated');
       }
     },
     [showToast, user]
+  );
+
+  const setPrimaryContact = useCallback(
+    async (id: string) => {
+      if (user) {
+        const target = contacts.find((c) => c.id === id);
+        if (!target) return;
+        try {
+          for (const existing of contacts) {
+            if (existing.id === id && !existing.isPrimary) {
+              await updateDoc(doc(db, `users/${user.uid}/contacts/${existing.id}`), {
+                isPrimary: true,
+                updatedAt: serverTimestamp(),
+              });
+            } else if (existing.id !== id && existing.isPrimary) {
+              await updateDoc(doc(db, `users/${user.uid}/contacts/${existing.id}`), {
+                isPrimary: false,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+          showToast(`${target.name} set as primary contact`);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}/contacts/${id}`);
+        }
+      } else {
+        setContacts((prev) => {
+          const next = sortContacts(
+            prev.map((c) => ({ ...c, isPrimary: c.id === id, updatedAtMs: c.id === id ? Date.now() : c.updatedAtMs }))
+          );
+          saveLocalContacts(next);
+          setLocalGuestContacts(next);
+          return next;
+        });
+        showToast('Primary contact updated');
+      }
+    },
+    [contacts, showToast, user]
   );
 
   const deleteContact = useCallback(
@@ -788,46 +960,94 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
           handleFirestoreError(error, OperationType.DELETE, path);
         }
       } else {
-        setContacts((prev) => prev.filter((c) => c.id !== id));
+        setContacts((prev) => {
+          const next = prev.filter((c) => c.id !== id);
+          saveLocalContacts(next);
+          setLocalGuestContacts(next);
+          return next;
+        });
         showToast('Contact removed');
       }
     },
     [showToast, user]
   );
 
-  const syncLocalContactsToCloud = useCallback(async () => {
-    if (!user || !profileReady) return;
-    const localList = loadLocalContacts();
-    if (localList.length === 0) return;
+  const openMigrationPrompt = useCallback(() => {
+    setLocalGuestContacts(loadLocalContacts());
+    setShowMigrationPrompt(true);
+  }, []);
 
-    let synced = 0;
-    for (const c of localList.slice(0, 15)) {
-      const id = generateShortId('cnt');
-      const path = `users/${user.uid}/contacts/${id}`;
-      try {
-        await setDoc(doc(db, path), {
-          id,
-          ownerId: user.uid,
-          name: clampText(c.name, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
-          relationship: clampText(c.relationship || 'Friend', SCHEMA_LIMITS.RELATIONSHIP_MAX),
-          phone: clampText(c.phone, SCHEMA_LIMITS.PHONE_MAX),
-          email: clampText(c.email || '', SCHEMA_LIMITS.EMAIL_MAX),
-          isPrimary: Boolean(c.isPrimary),
-          notes: clampText(c.notes || '', SCHEMA_LIMITS.NOTES_MAX),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        synced += 1;
-      } catch (err) {
-        console.error('Failed migrating contact:', err);
+  const dismissMigrationPrompt = useCallback(() => {
+    setShowMigrationPrompt(false);
+  }, []);
+
+  const syncLocalContactsToCloud = useCallback(async () => {
+    if (!user || !profileReady || !contactsLoadedFromCloud) return;
+    const localList = loadLocalContacts();
+    if (localList.length === 0) {
+      setLocalGuestContacts([]);
+      setShowMigrationPrompt(false);
+      return;
+    }
+
+    setMigrationBusy(true);
+    try {
+      const plan = planGuestContactMigration(localList, contacts);
+      const remainingSlots = Math.max(0, 50 - contacts.length);
+      const candidates = plan.toImport.slice(0, remainingSlots);
+      const overflowCount = Math.max(0, plan.toImport.length - candidates.length);
+
+      const transferredIds = new Set<string>();
+      const duplicateIds = new Set(plan.duplicates.map((d) => d.id));
+      let synced = 0;
+      let failed = 0;
+
+      for (const c of candidates) {
+        const id = generateShortId('cnt');
+        const path = `users/${user.uid}/contacts/${id}`;
+        try {
+          await setDoc(doc(db, path), {
+            id,
+            ownerId: user.uid,
+            name: clampText(c.name, SCHEMA_LIMITS.DISPLAY_NAME_MAX),
+            relationship: clampText(c.relationship || 'Friend', SCHEMA_LIMITS.RELATIONSHIP_MAX),
+            phone: clampText(c.phone, SCHEMA_LIMITS.PHONE_MAX),
+            email: clampText(c.email || '', SCHEMA_LIMITS.EMAIL_MAX),
+            isPrimary: Boolean(c.isPrimary),
+            notes: clampText(c.notes || '', SCHEMA_LIMITS.NOTES_MAX),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          transferredIds.add(c.id);
+          synced += 1;
+        } catch (err) {
+          failed += 1;
+          console.error('Failed migrating contact:', err);
+        }
       }
+
+      // Only remove contacts that actually transferred or were already duplicates in the account.
+      // Never delete failed or overflow local contacts!
+      const stillLocal = localList.filter(
+        (c) => !transferredIds.has(c.id) && !duplicateIds.has(c.id)
+      );
+      saveLocalContacts(stillLocal);
+      setLocalGuestContacts(stillLocal);
+
+      if (failed === 0 && overflowCount === 0) {
+        setShowMigrationPrompt(false);
+      }
+
+      const parts: string[] = [];
+      if (synced > 0) parts.push(`${synced} transferred`);
+      if (plan.duplicates.length > 0) parts.push(`${plan.duplicates.length} duplicate${plan.duplicates.length === 1 ? '' : 's'} skipped`);
+      if (failed > 0) parts.push(`${failed} failed (kept safely on device)`);
+      if (overflowCount > 0) parts.push(`${overflowCount} over 50-contact limit (kept on device)`);
+      showToast(parts.length > 0 ? parts.join(' · ') : 'No new contacts needed transfer');
+    } finally {
+      setMigrationBusy(false);
     }
-    saveLocalContacts([]);
-    setLocalContactsPendingSync(0);
-    if (synced > 0) {
-      showToast(`Synced ${synced} local contact${synced === 1 ? '' : 's'} to your account`);
-    }
-  }, [profileReady, showToast, user]);
+  }, [contacts, contactsLoadedFromCloud, profileReady, showToast, user]);
 
   const startLiveShare = useCallback(
     async (options?: { isSos?: boolean; message?: string; positionOverride?: LatLngPoint | null }): Promise<string | null> => {
@@ -1370,6 +1590,8 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       user,
       authReady,
       authBusy,
+      isGuestMode,
+      enterGuestMode,
       profile,
       signInWithGoogle,
       signInWithEmail,
@@ -1389,6 +1611,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       clearSyncError: () => setSyncError(null),
       addContact,
       updateContact,
+      setPrimaryContact,
       deleteContact,
       triggerSos,
       sendCheckIn,
@@ -1434,16 +1657,24 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       accountDisplayName,
       accountEmail,
       localContactsPendingSync,
+      guestMigrationPlan,
+      showMigrationPrompt,
+      migrationBusy,
+      openMigrationPrompt,
+      dismissMigrationPrompt,
       syncLocalContactsToCloud,
       toastMessage,
       showToast,
       mapsQuotaExceeded,
       mapsError,
+      retryMaps,
     }),
     [
       user,
       authReady,
       authBusy,
+      isGuestMode,
+      enterGuestMode,
       profile,
       signInWithGoogle,
       signInWithEmail,
@@ -1462,6 +1693,7 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       syncError,
       addContact,
       updateContact,
+      setPrimaryContact,
       deleteContact,
       triggerSos,
       sendCheckIn,
@@ -1505,11 +1737,17 @@ export function SafeZoneProvider({ children }: { children: React.ReactNode }) {
       accountDisplayName,
       accountEmail,
       localContactsPendingSync,
+      guestMigrationPlan,
+      showMigrationPrompt,
+      migrationBusy,
+      openMigrationPrompt,
+      dismissMigrationPrompt,
       syncLocalContactsToCloud,
       toastMessage,
       showToast,
       mapsQuotaExceeded,
       mapsError,
+      retryMaps,
     ]
   );
 
