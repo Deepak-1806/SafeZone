@@ -1,0 +1,276 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated SafeZone user profile and personal safety preferences (PII strictly isolated to owner).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[+]?[0-9\\s\\-().]{0,24}$",
+          "description": "Optional personal phone number."
+        },
+        "regionCode": {
+          "type": "string",
+          "enum": ["US", "IN", "UK", "EU", "AU", "CA"],
+          "description": "Selected emergency helpline region code."
+        },
+        "defaultSosMessage": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Default distress message attached to SOS alerts."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "regionCode", "defaultSosMessage", "createdAt", "updatedAt"]
+    },
+    "EmergencyContact": {
+      "title": "EmergencyContact",
+      "description": "Trusted emergency contact belonging to a SafeZone user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique contact ID matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Contact full name."
+        },
+        "relationship": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Relationship label (e.g. Family, Friend, Partner)."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 24,
+          "pattern": "^[+]?[0-9\\s\\-().]{5,24}$",
+          "description": "Contact phone number."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional contact email address."
+        },
+        "isPrimary": {
+          "type": "boolean",
+          "description": "Whether this contact is marked primary."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional instructions or notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "name", "relationship", "phone", "email", "isPrimary", "notes", "createdAt", "updatedAt"]
+    },
+    "SosAlert": {
+      "title": "SosAlert",
+      "description": "Recorded SOS alert or safety check-in incident with terminal-state locking once resolved or cancelled.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique alert ID matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "resolved", "cancelled"],
+          "description": "Current alert lifecycle state."
+        },
+        "triggerType": {
+          "type": "string",
+          "enum": ["sos", "checkin"],
+          "description": "Whether initiated as an SOS emergency or safety check-in."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude coordinate (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude coordinate (-180 to 180)."
+        },
+        "accuracyMeters": {
+          "type": "number",
+          "description": "Estimated GPS accuracy in meters."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Distress or check-in message."
+        },
+        "resolutionNote": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Optional note recorded when marking safe."
+        },
+        "notifiedCount": {
+          "type": "number",
+          "description": "Number of contacts prepared/notified during dispatch."
+        },
+        "shareId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional active liveShare identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "status", "triggerType", "lat", "lng", "accuracyMeters", "note", "resolutionNote", "notifiedCount", "shareId", "createdAt", "updatedAt"]
+    },
+    "LiveShare": {
+      "title": "LiveShare",
+      "description": "Non-PII capability-URL live location share readable only via exact unguessable shareId while active.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unguessable capability token matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "senderLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "First name or alias shown to link recipients (no email or phone)."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether location sharing is currently active and readable by recipients."
+        },
+        "isSos": {
+          "type": "boolean",
+          "description": "Whether this live share accompanies an active SOS alert."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latest shared latitude (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Latest shared longitude (-180 to 180)."
+        },
+        "accuracyMeters": {
+          "type": "number",
+          "description": "Latest estimated accuracy in meters."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional status note visible to link recipient."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest coordinate update."
+        }
+      },
+      "required": ["shareId", "ownerId", "senderLabel", "isActive", "isSos", "lat", "lng", "accuracyMeters", "message", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile and regional emergency preferences."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/EmergencyContact" },
+      "description": "Owner-only subcollection of trusted emergency contacts."
+    },
+    "/users/{userId}/sosAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SosAlert" },
+      "description": "Owner-only subcollection of SOS alerts and check-in logs with terminal-state locking."
+    },
+    "/liveShares/{shareId}": {
+      "schema": { "$ref": "#/entities/LiveShare" },
+      "description": "Capability-URL live location share documents (no list queries, exact get only when active or owned, zero email/phone PII)."
+    }
+  }
+}

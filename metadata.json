@@ -1,0 +1,6 @@
+{
+  "name": "SafeZone",
+  "description": "Personal safety and emergency alert web app with SOS triggers, live location sharing, emergency contacts, and nearby police station lookup.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
